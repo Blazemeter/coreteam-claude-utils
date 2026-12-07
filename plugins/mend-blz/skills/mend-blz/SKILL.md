@@ -64,7 +64,9 @@ Order: **alerts → branch → fix → local compile+unit-test → push (commits
 5. **Commit + push** the branch — via **github**. Prefix every commit message with the parent ticket id from the Jira config (`parent_key`): `<parent_key>: <description>`. The child ticket does not exist yet — the parent key satisfies the repo's `Jira id in the title` GitHub branch protection required status check. After the child ticket is created (step 9), commits are squashed and updated to the child ticket id (step 9.5).
 6. **Trigger the build with `PUSH_TO_GCR=true` + `PERFORM_WHITESOURCE_SCAN=true` and poll until
    green** — via **jenkins**. Red → fix-forward, cap **3 attempts**; still red → stop (no PR/Jira,
-   but still do step 8) + Notes. Expect **two builds** after the push: the branch's own
+   but still do step 8) + Notes — **except** when the red is a *known cross-repo/external-pin
+   blocker* (the fix is understood but blocked elsewhere; see **Manual handoff**, below), in which
+   case file the handoff ticket instead of stopping silently. Expect **two builds** after the push: the branch's own
    auto-trigger (webhook/branch-indexing, default params) plus this explicit parameterized one —
    gate on the **explicit** one, not the auto-triggered one.
 6b. **[Crane repos only] Pin the fix's image tag in `a.blazemeter.com` via the GitHub API** —
@@ -129,7 +131,9 @@ Order: **alerts → branch → fix → local compile+unit-test → push (commits
    If either gate fails → **fix-forward** (a red API test means the dependency fix is wrong — change
    the version or adjust code, re-push → re-build → re-deploy → re-test), cap **3 attempts** total;
    still failing → stop (no PR/Jira, but still do step 8) + Notes. Nothing downstream (Jira/PR) runs
-   until both the denv deploy and the fix-related API tests are green.
+   until both the denv deploy and the fix-related API tests are green. (If the stop is a known
+   cross-repo/external-pin blocker rather than a behaviour regression, file the handoff ticket — see
+   **Manual handoff**, below.)
 8. **Upsert currently-unfixable libraries to Confluence** — a manager-facing quick view, not a
    run log: only libraries genuinely un-fixable right now (breaking major required, no fix version
    upstream, or out-of-recipe ecosystem) get a row on the
@@ -198,6 +202,35 @@ Order: **alerts → branch → fix → local compile+unit-test → push (commits
     | `<repo>` | CVE-… / `lib` | `x → y` | ✅ / ❌ | *(only if needed)* |
 
     "Succeeded" = fix landed **and** Jenkins went green. **Leave Notes empty on success** — fill only on ❌/deferred (failing stage + root cause, hit the 3-attempt cap, breaking major required, or the Mend fix version was itself under advisory). Below the table, also list: alerts deferred as out-of-recipe ecosystem, alerts outside the requested scope, and any `pending Mend rescan` items.
+
+# Manual handoff (blocked-but-known)
+
+Some components can't be remediated in this one run because the fix is **understood but blocked by an
+external/cross-repo version pin** — a vendored sibling package (or another repo) hard-pins the
+vulnerable versions, so bumping them in this repo yields `pip ResolutionImpossible` / a failing
+dependency install and the build can never go green. The canonical example is **bzm-crane**, whose
+deps are pinned by the **bzm-crane-updater** tarball: the real fix is to bump `bzm-crane-updater`
+first, publish a new version, then bump the updater pin + Dockerfile + requirements together in crane.
+
+When a stop (step 6 or 7) is caused by this kind of blocker — **not** a behaviour regression and
+**not** a genuinely-unfixable alert — do **not** stop silently. Instead:
+
+1. **Dedup first.** Search for an existing **open** handoff ticket for this component — JQL like
+   `labels = mend_orch AND summary ~ "<repo>" AND statusCategory != Done`. If one exists, **add a
+   comment** noting this run reached the same conclusion (with today's date + build link) and **reuse
+   its id/url** — do not open a duplicate.
+2. **Otherwise create a MOB handoff ticket** — via **jira** — assignee = **owner**, label
+   **`mend_orch`**, summary `Mend: manual cross-repo fix needed for <repo>`. The description must stand
+   alone and tell the owner exactly what to do: the blocker analysis (which libs, which pin, the
+   `ResolutionImpossible` evidence), the **step-by-step cross-repo remediation** (which repo to change
+   first, what to publish, what to bump afterward), the **prepared diff/branch** if one was validated,
+   and the **CVE list** (flagging any with no upstream fix at all).
+3. Report `needs_manual=true` in the verdict with the ticket + ticket_url, so the orchestrator surfaces
+   it as "manual action needed" and @mentions the owner in Slack.
+
+**Do not** open a handoff ticket when the only remaining alerts are genuinely unfixable (no upstream
+fix at all) — there's nothing for the owner to do; those stay Confluence-only with `needs_manual=false`.
+Still run step 8 (Confluence) as usual either way.
 
 # Command flags
 
